@@ -1,3 +1,5 @@
+import time
+
 import anki
 import aqt
 from aqt.qt import *
@@ -54,9 +56,39 @@ def reviewer_will_answer_hook(status, reviewer, card: anki.collection.Card):
 aqt.gui_hooks.reviewer_will_answer_card.append(reviewer_will_answer_hook)
 
 
-def learn_ahead_refresh_on_review_start(state, old_state):
-    if state == "review":
-        aqt.mw.migaku_kanji_db.refresh_learn_ahead()
+# Learn ahead has to run whenever the new card queue may have moved, not only when
+# the reviewer is entered. Answering existing review cards, finishing a session, or
+# syncing changes made on another device all leave the look ahead window stale, which
+# means kanji cards are silently not created until the next time the reviewer happens
+# to be opened. Throttled so that navigating between screens does not run it
+# repeatedly.
+
+LEARN_AHEAD_MIN_INTERVAL_SECS = 60
+
+_learn_ahead_last_run = 0.0
 
 
-aqt.gui_hooks.state_will_change.append(learn_ahead_refresh_on_review_start)
+def refresh_learn_ahead(force=False):
+    global _learn_ahead_last_run
+
+    db = getattr(aqt.mw, "migaku_kanji_db", None)
+    if db is None or aqt.mw.col is None:
+        return
+
+    now = time.monotonic()
+    if not force and (now - _learn_ahead_last_run) < LEARN_AHEAD_MIN_INTERVAL_SECS:
+        return
+    _learn_ahead_last_run = now
+
+    db.refresh_learn_ahead()
+
+
+def learn_ahead_refresh_on_state_change(state, old_state):
+    # "review": entering the reviewer.
+    # "overview"/"deckBrowser": returning after studying, when the queue has just moved.
+    if state in ("review", "overview", "deckBrowser"):
+        refresh_learn_ahead()
+
+
+aqt.gui_hooks.state_will_change.append(learn_ahead_refresh_on_state_change)
+aqt.gui_hooks.sync_did_finish.append(lambda: refresh_learn_ahead(force=True))
